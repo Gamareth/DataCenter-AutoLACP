@@ -92,11 +92,28 @@ namespace Il2Cpp
     }
     internal static class CoopWorldSync
     {
-        internal static bool CoopActive => false;
-        internal static bool IsHost => false;
+        internal static bool CoopActive;
+        internal static bool IsHost;
+        internal static int SyncDeviceConfigCalls;
+        internal static bool? LastSyncPeersOnly;
+        internal static bool FailSyncDeviceConfig;
+        internal static void Reset()
+        {
+            CoopActive = false;
+            IsHost = false;
+            SyncDeviceConfigCalls = 0;
+            LastSyncPeersOnly = null;
+            FailSyncDeviceConfig = false;
+        }
         internal static void SyncLACPRemoved(string a, string b) { }
         internal static void BroadcastLACPGroupSet(int id, string a, string b, Il2CppSystem.Collections.Generic.List<int> cables) { }
-        internal static void SyncDeviceConfig(NetworkSwitch value) { }
+        internal static void SyncDeviceConfig(NetworkSwitch value, bool peersOnly = false)
+        {
+            SyncDeviceConfigCalls++;
+            LastSyncPeersOnly = peersOnly;
+            if (FailSyncDeviceConfig)
+                throw new InvalidOperationException("Injected device config sync failure");
+        }
     }
     internal sealed class CablePort
     {
@@ -109,14 +126,30 @@ namespace Il2Cpp
         internal string DeviceId = "Switch_A";
         internal List<object> Connections = new();
         internal CablePort[] cableLinkSwitchPorts = Array.Empty<CablePort>();
+        internal List<int> VisibleVlans = new();
+        internal Dictionary<int, HashSet<int>> DisallowedByPort = new();
         internal string GetDeviceId() => DeviceId;
         internal List<object> GetConnectedDevices() => Connections;
         internal int GetPortIndexForCable(int id) => id;
-        internal List<int> GetVisibleVlans() => new();
-        internal bool IsVlanAllowedOnCable(int id, int vlan) => true;
-        internal HashSet<int> GetDisallowedVlans(int port) => new();
-        internal void SetVlanDisallowed(int port, int vlan) { }
-        internal void SetVlanAllowed(int port, int vlan) { }
+        internal List<int> GetVisibleVlans() => VisibleVlans;
+        internal bool IsVlanAllowedOnCable(int id, int vlan) =>
+            !DisallowedByPort.TryGetValue(id, out var set) || !set.Contains(vlan);
+        internal HashSet<int> GetDisallowedVlans(int port) =>
+            DisallowedByPort.TryGetValue(port, out var set) ? set : new HashSet<int>();
+        internal void SetVlanDisallowed(int port, int vlan)
+        {
+            if (!DisallowedByPort.TryGetValue(port, out var set))
+            {
+                set = new HashSet<int>();
+                DisallowedByPort[port] = set;
+            }
+            set.Add(vlan);
+        }
+        internal void SetVlanAllowed(int port, int vlan)
+        {
+            if (DisallowedByPort.TryGetValue(port, out var set))
+                set.Remove(vlan);
+        }
     }
     internal sealed class StaticUIElements
     {

@@ -21,13 +21,19 @@ internal static class NativeFailureTests
         ("frame budget yields between pairs and resumes remaining work", PairBudget),
         ("load reset discards partially processed switch", ResetPartialSwitch),
         ("switch removed between frames is not mutated", RemovedSwitch),
-        ("runtime notifications remain aggregated for thirty seconds", NotificationWindow)
+        ("runtime notifications remain aggregated for thirty seconds", NotificationWindow),
+        ("coop device config sync supports two-parameter signature", SyncDeviceConfigTwoArg),
+        ("coop device config sync supports legacy one-parameter signature", SyncDeviceConfigOneArg),
+        ("coop device config sync supports extra optional parameters", SyncDeviceConfigOptionalTail),
+        ("coop device config sync throws MissingMethodException when missing", SyncDeviceConfigMissing),
+        ("vlan harmonization syncs host config and rolls back on sync failure", VlanHarmonizationCoopSyncAndRollback)
     };
 
     private static readonly CanonicalEndpointPair Pair = new("Switch_A", "Server_B");
     private static void Reset()
     {
         AutoLacpCoordinator.Shutdown();
+        CoopWorldSync.Reset();
         UnityEngine.Time.realtimeSinceStartup = 0;
         StaticUIElements.instance = new();
         ModSettings.ShowNotifications = true;
@@ -235,5 +241,98 @@ internal static class NativeFailureTests
         Require(message.Contains("2 LACP groups added"));
         Drain();
         Require(StaticUIElements.instance.Messages.Count == 1);
+    }
+
+    private static class TwoArgSyncDouble
+    {
+        internal static int Calls;
+        internal static bool LastPeersOnly;
+        public static void SyncDeviceConfig(NetworkSwitch device, bool peersOnly = false)
+        {
+            Calls++;
+            LastPeersOnly = peersOnly;
+        }
+    }
+
+    private static class OneArgSyncDouble
+    {
+        internal static int Calls;
+        public static void SyncDeviceConfig(NetworkSwitch device) => Calls++;
+    }
+
+    private static class OptionalTailSyncDouble
+    {
+        internal static int Calls;
+        internal static bool LastPeersOnly;
+        internal static int LastExtra;
+        public static void SyncDeviceConfig(NetworkSwitch device, bool peersOnly = false, int extra = 7)
+        {
+            Calls++;
+            LastPeersOnly = peersOnly;
+            LastExtra = extra;
+        }
+    }
+
+    private static class MissingSyncDouble { }
+
+    private static void SyncDeviceConfigTwoArg()
+    {
+        TwoArgSyncDouble.Calls = 0;
+        TwoArgSyncDouble.LastPeersOnly = true;
+        NativeLacpApplier.InvokeSyncDeviceConfig(typeof(TwoArgSyncDouble), new NetworkSwitch());
+        Require(TwoArgSyncDouble.Calls == 1 && !TwoArgSyncDouble.LastPeersOnly);
+    }
+
+    private static void SyncDeviceConfigOneArg()
+    {
+        OneArgSyncDouble.Calls = 0;
+        NativeLacpApplier.InvokeSyncDeviceConfig(typeof(OneArgSyncDouble), new NetworkSwitch());
+        Require(OneArgSyncDouble.Calls == 1);
+    }
+
+    private static void SyncDeviceConfigOptionalTail()
+    {
+        OptionalTailSyncDouble.Calls = 0;
+        OptionalTailSyncDouble.LastPeersOnly = true;
+        OptionalTailSyncDouble.LastExtra = 0;
+        NativeLacpApplier.InvokeSyncDeviceConfig(typeof(OptionalTailSyncDouble), new NetworkSwitch());
+        Require(OptionalTailSyncDouble.Calls == 1 && !OptionalTailSyncDouble.LastPeersOnly && OptionalTailSyncDouble.LastExtra == 7);
+    }
+
+    private static void SyncDeviceConfigMissing()
+    {
+        var threw = false;
+        try
+        {
+            NativeLacpApplier.InvokeSyncDeviceConfig(typeof(MissingSyncDouble), new NetworkSwitch());
+        }
+        catch (MissingMethodException)
+        {
+            threw = true;
+        }
+        Require(threw);
+    }
+
+    private static void VlanHarmonizationCoopSyncAndRollback()
+    {
+        Reset();
+        CoopWorldSync.CoopActive = true;
+        CoopWorldSync.IsHost = true;
+        var sw = new NetworkSwitch { VisibleVlans = new() { 100 } };
+        sw.SetVlanDisallowed(10, 100);
+        Require(Applier().Apply(Create(), sw));
+        Require(!sw.IsVlanAllowedOnCable(11, 100));
+        Require(CoopWorldSync.SyncDeviceConfigCalls == 1 && CoopWorldSync.LastSyncPeersOnly == false);
+
+        Reset();
+        CoopWorldSync.CoopActive = true;
+        CoopWorldSync.IsHost = true;
+        CoopWorldSync.FailSyncDeviceConfig = true;
+        var failingSwitch = new NetworkSwitch { VisibleVlans = new() { 100 } };
+        failingSwitch.SetVlanDisallowed(10, 100);
+        Require(!Applier().Apply(Create(), failingSwitch));
+        Require(failingSwitch.IsVlanAllowedOnCable(11, 100));
+        Require(NetworkMap.instance.Groups.Count == 0);
+        Require(CoopWorldSync.SyncDeviceConfigCalls == 2);
     }
 }
