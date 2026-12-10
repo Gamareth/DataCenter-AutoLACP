@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Il2Cpp;
 
 namespace AutoLACP;
@@ -443,7 +446,7 @@ internal sealed class NativeLacpApplier
                 }
             }
             if (CoopWorldSync.CoopActive && CoopWorldSync.IsHost)
-                CoopWorldSync.SyncDeviceConfig(networkSwitch);
+                SyncDeviceConfig(networkSwitch);
         }
         catch
         {
@@ -455,7 +458,7 @@ internal sealed class NativeLacpApplier
             {
                 try
                 {
-                    CoopWorldSync.SyncDeviceConfig(networkSwitch);
+                    SyncDeviceConfig(networkSwitch);
                 }
                 catch (Exception syncException)
                 {
@@ -501,5 +504,93 @@ internal sealed class NativeLacpApplier
             }
         }
         return restored;
+    }
+
+    private static readonly ConcurrentDictionary<Type, Action<NetworkSwitch, bool>> SyncDeviceConfigCache = new();
+
+    private static void SyncDeviceConfig(NetworkSwitch networkSwitch) =>
+        InvokeSyncDeviceConfig(typeof(CoopWorldSync), networkSwitch);
+
+    internal static void InvokeSyncDeviceConfig(
+        Type syncType,
+        NetworkSwitch networkSwitch,
+        bool peersOnly = false)
+    {
+        if (syncType is null)
+            throw new ArgumentNullException(nameof(syncType));
+
+        var invoker = SyncDeviceConfigCache.GetOrAdd(syncType, ResolveSyncDeviceConfigInvoker);
+        invoker(networkSwitch, peersOnly);
+    }
+
+    private static Action<NetworkSwitch, bool> ResolveSyncDeviceConfigInvoker(Type syncType)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        var candidates = syncType
+            .GetMethods(flags)
+            .Where(method => string.Equals(method.Name, "SyncDeviceConfig", StringComparison.Ordinal))
+            .Select(method => (Method: method, Parameters: method.GetParameters()))
+            .Where(entry =>
+                entry.Parameters.Length >= 1
+                && entry.Parameters[0].ParameterType.IsAssignableFrom(typeof(NetworkSwitch)))
+            .ToArray();
+
+        // Current Data Center signature: SyncDeviceConfig(NetworkSwitch device, bool peersOnly = false).
+        var twoArg = candidates.FirstOrDefault(entry =>
+            entry.Parameters.Length == 2
+            && entry.Parameters[1].ParameterType == typeof(bool));
+        if (twoArg.Method is not null)
+        {
+            var method = twoArg.Method;
+            return (device, peersOnly) => InvokeStatic(method, new object[] { device, peersOnly });
+        }
+
+        // Previous Data Center signature: SyncDeviceConfig(NetworkSwitch device).
+        var oneArg = candidates.FirstOrDefault(entry => entry.Parameters.Length == 1);
+        if (oneArg.Method is not null)
+        {
+            var method = oneArg.Method;
+            return (device, _) => InvokeStatic(method, new object[] { device });
+        }
+
+        // Forward-compatible fallback when additional trailing optional parameters are introduced.
+        var optionalTail = candidates
+            .OrderBy(entry => entry.Parameters.Length)
+            .FirstOrDefault(entry => entry.Parameters.Skip(1).All(parameter => parameter.IsOptional));
+        if (optionalTail.Method is not null)
+        {
+            var method = optionalTail.Method;
+            var parameters = optionalTail.Parameters;
+            var passPeersOnly = parameters.Length >= 2 && parameters[1].ParameterType == typeof(bool);
+            return (device, peersOnly) =>
+            {
+                var args = new object[parameters.Length];
+                args[0] = device;
+                for (var index = 1; index < parameters.Length; index++)
+                {
+                    args[index] = index == 1 && passPeersOnly
+                        ? peersOnly
+                        : parameters[index].HasDefaultValue
+                            ? parameters[index].DefaultValue
+                            : Type.Missing;
+                }
+
+                InvokeStatic(method, args);
+            };
+        }
+
+        throw new MissingMethodException(syncType.FullName, "SyncDeviceConfig");
+    }
+
+    private static void InvokeStatic(MethodInfo method, object[] arguments)
+    {
+        try
+        {
+            method.Invoke(null, arguments);
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+        }
     }
 }

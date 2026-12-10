@@ -54,7 +54,7 @@ The lazy VLAN path uses:
 - `NetworkSwitch.GetPortIndexForCable(int cableId)` only after a difference;
 - `NetworkSwitch.GetDisallowedVlans(int portIndex)`;
 - native allow/disallow setters; and
-- `CoopWorldSync.SyncDeviceConfig(NetworkSwitch)` on the host.
+- `CoopWorldSync.SyncDeviceConfig(NetworkSwitch, bool peersOnly = false)` on the host (resolved dynamically to remain compatible with the earlier 1-parameter signature).
 
 ## Authority and load
 
